@@ -20,11 +20,15 @@ import config
 import storage
 import scheduler
 from utils import send_with_retry, edit_with_retry
-from emoji_config import E
+from emoji_config import E, I
 
 logger = logging.getLogger(__name__)
 
 router = Router()
+
+
+def _write_json_file(filepath: Path, data: dict) -> None:
+    filepath.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
 
 
 def _is_admin(user_id: int) -> bool:
@@ -511,18 +515,18 @@ async def _show_admin_bookings_page(callback, offset: int = 0):
         kb_rows = []
         for b in page_items:
             kb_rows.append([InlineKeyboardButton(
-                text=f"✏️ {b['id']} — {keyboards._format_date(b['date'])} {b['time']}",
-                callback_data=f"admin_manage_booking:{b['id']}"
+                text=f"{b['id']} — {keyboards._format_date(b['date'])} {b['time']}",
+                callback_data=f"admin_manage_booking:{b['id']}", icon_custom_emoji_id=I.PENCIL
             )])
         nav_buttons = []
         if offset > 0:
-            nav_buttons.append(InlineKeyboardButton(text="◄ Назад", callback_data=f"admin_bookings_page:{offset - PAGE}"))
+            nav_buttons.append(InlineKeyboardButton(text="Назад", callback_data=f"admin_bookings_page:{offset - PAGE}", icon_custom_emoji_id=I.BACK))
         nav_buttons.append(InlineKeyboardButton(text=f"{offset // PAGE + 1}/{(total - 1) // PAGE + 1 if total else 1}", callback_data="noop"))
         if offset + PAGE < total:
-            nav_buttons.append(InlineKeyboardButton(text="Дальше ►", callback_data=f"admin_bookings_page:{offset + PAGE}"))
+            nav_buttons.append(InlineKeyboardButton(text="Дальше", callback_data=f"admin_bookings_page:{offset + PAGE}", icon_custom_emoji_id=I.DOWN))
         if nav_buttons:
             kb_rows.append(nav_buttons)
-        kb_rows.append([InlineKeyboardButton(text="Назад в панель", callback_data="admin")])
+        kb_rows.append([InlineKeyboardButton(text="Назад в панель", callback_data="admin", icon_custom_emoji_id=I.BACK)])
         await edit_with_retry(callback.message, text, reply_markup=InlineKeyboardMarkup(inline_keyboard=kb_rows), parse_mode="HTML")
     except Exception as e:
         logger.error(f"Error in admin_bookings: {e}")

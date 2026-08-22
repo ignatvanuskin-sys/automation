@@ -132,7 +132,7 @@ def _register_dispatcher(dp: Dispatcher, bot: Bot) -> None:
                 try:
                     await bot.send_message(
                         admin_id,
-                        "⚠️ <b>Ошибка бота</b>\n" + f"<pre>{err_text}</pre>",
+                        f"{E.INFO} <b>Ошибка бота</b>\n" + f"<pre>{err_text}</pre>",
                         parse_mode="HTML",
                     )
                 except Exception:
@@ -151,14 +151,14 @@ async def _set_bot_commands(bot: Bot) -> None:
     from aiogram.types import BotCommand, BotCommandScopeChat, BotCommandScopeDefault
 
     user_commands = [
-        BotCommand(command="start", description="Главное меню"),
-        BotCommand(command="me", description="Мой профиль и записи"),
-        BotCommand(command="about", description="О мастере"),
-        BotCommand(command="contacts", description="Контакты"),
-        BotCommand(command="master", description="О мастере"),
+        BotCommand(command="start", description="Главное меню Portal VR"),
+        BotCommand(command="me", description="Мой профиль и брони"),
+        BotCommand(command="about", description="О клубе Portal VR"),
+        BotCommand(command="contacts", description="Контакты и адрес"),
+        BotCommand(command="master", description="О клубе"),
         BotCommand(command="waitlist", description="Мой лист ожидания"),
-        BotCommand(command="cancel", description="Отменить запись"),
-        BotCommand(command="help", description="Справка по командам"),
+        BotCommand(command="cancel", description="Отменить бронь"),
+        BotCommand(command="help", description="Справка"),
     ]
     await bot.set_my_commands(user_commands, scope=BotCommandScopeDefault())
 
@@ -259,6 +259,26 @@ async def _shutdown(bot: Bot, dp: Dispatcher) -> None:
 
 
 async def _run_polling(bot: Bot, dp: Dispatcher) -> None:
+    slots_runner = None
+    if getattr(config, "SLOTS_API_ENABLED", True):
+        try:
+            from aiohttp import web as _web
+            from api_slots import register_slots_routes
+            from monitoring import get_health_status as _get_health
+            _app = _web.Application()
+            async def _health(request):
+                h = await _get_health()
+                return _web.json_response(h)
+            _app.router.add_get("/health", _health)
+            _app.router.add_get("/ready", _health)
+            register_slots_routes(_app)
+            slots_runner = _web.AppRunner(_app)
+            await slots_runner.setup()
+            _site = _web.TCPSite(slots_runner, config.WEBHOOK_HOST, config.WEBHOOK_PORT)
+            await _site.start()
+            logger.info("Slots API (polling mode) listening on %s:%s", config.WEBHOOK_HOST, config.WEBHOOK_PORT)
+        except Exception as e:
+            logger.warning(f"Slots API in polling mode failed to start: {e}")
     try:
         await bot.delete_webhook(drop_pending_updates=True)
         logger.info("Webhook deleted, pending updates dropped")
@@ -286,6 +306,9 @@ async def _run_polling(bot: Bot, dp: Dispatcher) -> None:
             else:
                 logger.error("TelegramConflictError: max retries exceeded.")
                 raise
+    if slots_runner:
+        with suppress(Exception):
+            await slots_runner.cleanup()
 
 
 def _install_signal_handlers(stop_event: asyncio.Event) -> None:
@@ -347,6 +370,11 @@ async def _run_webhook(bot: Bot, dp: Dispatcher) -> None:
     app.router.add_get("/health", health_handler)
     app.router.add_get("/ready", health_handler)
     app.router.add_get("/metrics", metrics_handler)
+    try:
+        from api_slots import register_slots_routes
+        register_slots_routes(app)
+    except Exception as e:
+        logger.warning(f"Failed to register slots API: {e}")
     SimpleRequestHandler(dispatcher=dp, bot=bot, secret_token=secret_token).register(app, path=webhook_path)
     setup_application(app, dp, bot=bot)
 
@@ -398,7 +426,7 @@ async def main():
             increment_counter("errors_total")
             for admin_id in config.ADMIN_IDS:
                 try:
-                    await bot.send_message(admin_id, f"⚠️ <b>Критическая ошибка</b>\n<code>{str(e)[:500]}</code>", parse_mode="HTML")
+                    await bot.send_message(admin_id, f"{E.INFO} <b>Критическая ошибка</b>\n<code>{str(e)[:500]}</code>", parse_mode="HTML")
                 except Exception:
                     pass
         except Exception:

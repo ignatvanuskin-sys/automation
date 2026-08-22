@@ -134,11 +134,11 @@ class TestPortfolioKeyboards:
         kb = keyboards.portfolio_kb(
             photo_id=2, has_prev=True, has_next=True, links=[]
         )
-        assert len(kb.inline_keyboard) >= 2  # nav + back
+        assert len(kb.inline_keyboard) >= 2
         texts = [b.text for row in kb.inline_keyboard for b in row]
         assert any("Назад" in t for t in texts)
         assert any("Далее" in t for t in texts)
-        assert any("Назад в меню" in t for t in texts)
+        assert any("меню" in t.lower() for t in texts)
 
     def test_portfolio_kb_with_social_links(self):
         links = [

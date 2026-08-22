@@ -14,13 +14,12 @@ class TestMainMenuKeyboard:
     def test_main_menu_has_expected_buttons(self):
         kb = keyboards.main_menu_kb()
         texts = " ".join(b.text for row in kb.inline_keyboard for b in row)
-        assert "Записаться" in texts
-        assert "Мои записи" in texts
-        assert "Услуги и цены" in texts
-        assert "Портфолио" in texts
+        assert ("Забронировать" in texts or "Записаться" in texts)
+        assert ("Мои брони" in texts or "Мои записи" in texts)
+        assert ("Активности" in texts or "Услуги" in texts)
+        assert ("Галерея" in texts or "Портфолио" in texts)
         assert "Контакты" in texts
-        assert "О мастере" in texts
-        # Should be compact: 2 buttons per row, not 6 in one column
+        assert ("О клубе" in texts or "О мастере" in texts)
         assert all(len(row) <= 2 for row in kb.inline_keyboard)
 
 

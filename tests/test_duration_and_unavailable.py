@@ -112,7 +112,7 @@ class TestDurationAwareAvailability:
         assert slots["10:00"] == "busy"
         assert slots["10:30"] == "busy"
         assert slots["11:00"] == "free"
-        assert "20:30" not in slots
+        assert "21:30" not in slots
 
     async def test_unavailable_slot_marked_busy(self, db):
         import storage

@@ -64,11 +64,9 @@ async def test_forged_stale_time_callback_returns_before_lock(monkeypatch):
 
 async def test_save_booking_rejects_out_of_hours_and_unavailable(db):
     import storage
-
-    out_of_hours = await storage.save_booking(_booking(time="20:30", duration_minutes=60))
+    out_of_hours = await storage.save_booking(_booking(time="21:30", duration_minutes=60))
     await storage.add_unavailable_period("2026-12-07", "12:00", "13:00", master="Anna")
     unavailable = await storage.save_booking(_booking(time="12:00", telegram_id=101, duration_minutes=30))
-
     assert out_of_hours is None
     assert unavailable is None
 

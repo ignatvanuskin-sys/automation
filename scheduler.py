@@ -99,7 +99,7 @@ async def auto_complete_booking(bot, booking: dict):
                 _visits = await storage.update_loyalty(completed["telegram_id"], completed.get("name", ""))
                 if _visits % config.LOYALTY_VISIT_INTERVAL == 0:
                     _reward = (
-                        f"⭐ <b>Поздравляем!</b>\n\n"
+                        f"{E.GIFT} <b>Поздравляем!</b>\n\n"
                         f"Это ваш {_visits}-й визит! Скидка {config.LOYALTY_DISCOUNT_PERCENT}% на следующую запись."
                     )
                     try:
@@ -163,8 +163,8 @@ async def send_reminder_2h(bot, booking: dict):
         text = messages.REMINDER_2H.format(
             date=html.escape(keyboards._format_date(booking["date"])),
             time=html.escape(booking["time"]),
-            master=html.escape(booking["master"]),
             service=html.escape(booking.get("service", "")),
+            address=html.escape(getattr(config, "VENUE_ADDRESS", getattr(config, "SALON_ADDRESS", ""))),
         )
         await bot.send_message(
             booking["telegram_id"],
@@ -172,20 +172,47 @@ async def send_reminder_2h(bot, booking: dict):
             reply_markup=keyboards.remind_2h_kb(booking["id"]),
             parse_mode="HTML",
         )
+        # Portal VR: пометить как отправлено, чтобы не дублировать при рестарте (требование ТЗ)
+        try:
+            await storage.mark_reminder_sent(booking["id"])
+        except Exception as _e:
+            logger.warning(f"mark_reminder_sent failed for {booking['id']}: {_e}")
         try:
             from monitoring import increment_counter, log_event
             increment_counter("reminders_sent")
-            log_event(logger, "reminder_sent", reminder_type="2h", booking_id=booking["id"])
+            log_event(logger, "reminder_sent", reminder_type="2h", booking_id=booking["id"], address_aware=True)
         except Exception:
             pass
+        logger.info(f"2h reminder sent to {booking['telegram_id']} for booking {booking['id']} ({booking['service']} at {booking['time']})")
     except TelegramForbiddenError:
-        # BUG-M2 FIX: cancel future reminders
         logger.warning(f"User {booking['telegram_id']} blocked bot - cancelling reminders for booking {booking['id']}")
         await cancel_reminders(booking["id"])
     except TelegramRetryAfter as e:
         logger.warning(f"Rate limited {e.retry_after}s - 2h reminder skipped")
     except Exception as e:
         logger.error(f"Failed to send 2h reminder: {e}")
+
+
+async def check_and_send_2h_reminders(bot):
+    """Фоновая задача Portal VR: каждые 5 мин проверяет предстоящие брони и шлёт напоминание за 2 часа.
+    Использует флаг reminder_sent, чтобы не дублировать при перезапуске."""
+    try:
+        bookings = await storage.get_bookings_needing_reminder()
+        if not bookings:
+            logger.debug("check_and_send_2h_reminders: no bookings need reminder")
+            return
+        logger.info(f"check_and_send_2h_reminders: {len(bookings)} bookings need 2h reminder")
+        for booking in bookings:
+            try:
+                # Повторно проверяем, чтобы не отправить дважды при конкурентном запуске
+                if booking.get("reminder_sent"):
+                    continue
+                await send_reminder_2h(bot, booking)
+            except Exception as e:
+                logger.error(f"Failed to send polled 2h reminder for {booking['id']}: {e}")
+                continue
+    except Exception as e:
+        logger.error(f"check_and_send_2h_reminders failed: {e}")
 
 
 async def send_review_request(bot, booking: dict):
@@ -341,6 +368,17 @@ async def start_scheduler(bot):
             replace_existing=True,
         )
         logger.info("Scheduled daily business digest")
+
+        # Portal VR: фоновая проверка напоминаний за 2 часа каждые 5 минут (флаг reminder_sent предотвращает дубль)
+        scheduler.add_job(
+            _run_periodic_scheduler_job,
+            trigger='interval',
+            minutes=5,
+            args=['check_2h_reminders', check_and_send_2h_reminders, bot],
+            id='check_2h_reminders',
+            replace_existing=True,
+        )
+        logger.info("Scheduled 2h reminder poll every 5 minutes (portal VR)")
         
         # Recovery: load jobs from DB and reschedule them
         try:

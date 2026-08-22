@@ -1,0 +1,23 @@
+[Unit]
+Description=Portal VR Telegram Bot
+After=network.target
+Wants=network-online.target
+
+[Service]
+User=portalvr
+Group=portalvr
+WorkingDirectory=/opt/portal-vr
+EnvironmentFile=/opt/portal-vr/.env
+ExecStart=/opt/portal-vr/.venv/bin/python /opt/portal-vr/bot.py
+Restart=always
+RestartSec=5
+StandardOutput=journal
+StandardError=journal
+SyslogIdentifier=portal-vr
+
+# Безопасность
+NoNewPrivileges=true
+PrivateTmp=true
+
+[Install]
+WantedBy=multi-user.target

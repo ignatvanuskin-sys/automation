@@ -45,9 +45,15 @@ async def cb_contacts(callback: CallbackQuery):
 @router.callback_query(F.data == "prices")
 async def cb_prices(callback: CallbackQuery):
     try:
-        text = f"{E.MONEY} <b>Услуги и цены:</b>\n\n"
-        for name, price in config.SERVICES.items():
-            text += f"• {name} — <b>{price:,} ₸</b>\n".replace(",", " ")
+        text = f"{E.BOT} <b>Активности Portal VR и цены:</b> {E.EYE}\n\n"
+        for name, info in config.ACTIVITIES.items():
+            price = info["price"]
+            dur = info["duration"]
+            pinfo = f"{info['min_players']}-{info['max_players']} чел"
+            text += f"• <b>{name}</b> — <b>{price:,} ₸</b> · {dur} мин · {pinfo}\n".replace(",", " ")
+            if info.get("description"):
+                text += f"  <i>{html_lib.escape(info['description'])}</i>\n"
+        text += f"\n{E.PIN} {html_lib.escape(config.VENUE_ADDRESS)}\n{E.CLOCK} {html_lib.escape(config.VENUE_WORKING_HOURS)}"
         await edit_with_retry(callback.message, text, reply_markup=keyboards.back_to_main_kb(), parse_mode="HTML")
     except Exception as e:
         logger.error(f"Error in cb_prices: {e}")

@@ -43,10 +43,11 @@ class TestGenerateTimeSlots:
         assert "20:30" in slots
 
     def test_no_closing_time_slot(self):
-        """Slot at exactly closing time must not be generated."""
+        """Slot at exactly closing time must not be generated — Portal VR closes at 22:00."""
         from handlers.booking import _generate_time_slots
         slots = _generate_time_slots("2026-12-07")
-        assert "21:00" not in slots
+        assert "22:00" not in slots
+        assert "21:30" in slots
 
     def test_sunday_has_shorter_hours(self):
         from handlers.booking import _generate_time_slots
@@ -128,13 +129,14 @@ class TestHandleEnterName:
         msg = make_message(text="Ivan")
         fsm = make_fsm(data={
             "date": "2026-12-07", "time": "10:00",
-            "master": "Alibek", "service": "Haircut", "price": 3000
+            "master": "Alibek", "service": "Haircut", "price": 3000,
+            "participants": 1
         })
         with patch("handlers.booking.scheduler.schedule_reminders", new=AsyncMock()), \
              patch("handlers.booking.config.ADMIN_IDS", []):
             await handle_enter_name(msg, fsm)
         msg.answer.assert_called()
-        fsm.clear.assert_called_once()
+        fsm.set_state.assert_called()
 
     async def test_empty_name_rejected(self):
         from handlers.booking import handle_enter_name

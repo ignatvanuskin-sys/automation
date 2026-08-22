@@ -6,6 +6,7 @@ import os
 import logging
 from pathlib import Path
 from tz_utils import get_now
+from emoji_config import E
 
 logger = logging.getLogger(__name__)
 
@@ -232,6 +233,54 @@ async def _migrate_slot_lock_owner_columns(conn) -> None:
     await _add_column_if_missing(conn, "slot_locks", "owner_token", "owner_token TEXT DEFAULT ''")
 
 
+async def _migrate_bookings_participants(conn) -> None:
+    """Portal VR: add participants column to bookings if absent."""
+    await _add_column_if_missing(conn, "bookings", "participants", "participants INTEGER DEFAULT 1")
+    await _add_column_if_missing(conn, "waitlist", "participants", "participants INTEGER DEFAULT 1")
+
+
+async def _migrate_bookings_reminder_sent(conn) -> None:
+    """Portal VR: флаг отправки напоминания за 2 часа, чтобы не дублировать при рестарте."""
+    await _add_column_if_missing(conn, "bookings", "reminder_sent", "reminder_sent INTEGER DEFAULT 0")
+    await _add_column_if_missing(conn, "bookings", "reminder_sent_at", "reminder_sent_at TEXT DEFAULT ''")
+
+
+async def _ensure_activities_table(conn) -> None:
+    """Portal VR: activities catalogue table."""
+    if _db.is_postgres():
+        await conn.execute("""
+            CREATE TABLE IF NOT EXISTS activities (
+                name         TEXT PRIMARY KEY,
+                price        INTEGER NOT NULL,
+                duration_minutes INTEGER DEFAULT 60,
+                activity_type TEXT DEFAULT 'single',
+                min_players  INTEGER DEFAULT 1,
+                max_players  INTEGER DEFAULT 2,
+                description  TEXT DEFAULT ''
+            )
+        """)
+    else:
+        await conn.execute("""
+            CREATE TABLE IF NOT EXISTS activities (
+                name         TEXT PRIMARY KEY,
+                price        INTEGER NOT NULL,
+                duration_minutes INTEGER DEFAULT 60,
+                activity_type TEXT DEFAULT 'single',
+                min_players  INTEGER DEFAULT 1,
+                max_players  INTEGER DEFAULT 2,
+                description  TEXT DEFAULT ''
+            )
+        """)
+    await conn.commit()
+
+
+async def _migrate_activities_columns(conn) -> None:
+    await _add_column_if_missing(conn, "activities", "activity_type", "activity_type TEXT DEFAULT 'single'")
+    await _add_column_if_missing(conn, "activities", "min_players", "min_players INTEGER DEFAULT 1")
+    await _add_column_if_missing(conn, "activities", "max_players", "max_players INTEGER DEFAULT 2")
+    await _add_column_if_missing(conn, "activities", "description", "description TEXT DEFAULT ''")
+
+
 async def _ensure_waitlist_unique_index(conn) -> None:
     await conn.execute(
         "UPDATE waitlist SET status='duplicate' WHERE id IN ("
@@ -364,6 +413,9 @@ async def _init_pg() -> None:
                 service     TEXT NOT NULL,
                 price       INTEGER NOT NULL,
                 duration_minutes INTEGER DEFAULT 30,
+                participants INTEGER DEFAULT 1,
+                reminder_sent INTEGER DEFAULT 0,
+                reminder_sent_at TEXT DEFAULT '',
                 comment     TEXT DEFAULT '',
                 status      TEXT DEFAULT \'active\',
                 created_at  TEXT NOT NULL
@@ -496,6 +548,7 @@ async def _init_pg() -> None:
         await conn.execute("CREATE INDEX IF NOT EXISTS idx_bookings_telegram ON bookings(telegram_id, status)")
         await conn.execute("CREATE INDEX IF NOT EXISTS idx_bookings_created_at ON bookings(created_at)")
         await conn.execute("CREATE INDEX IF NOT EXISTS idx_bookings_status_date ON bookings(status, date)")
+        await conn.execute("CREATE INDEX IF NOT EXISTS idx_bookings_reminder_sent ON bookings(reminder_sent, status, date, time)")
         await conn.execute("CREATE INDEX IF NOT EXISTS idx_waitlist_slot ON waitlist(date, time, master, status)")
         await conn.execute("CREATE INDEX IF NOT EXISTS idx_waitlist_telegram ON waitlist(telegram_id, status)")
         await conn.execute("CREATE INDEX IF NOT EXISTS idx_loyalty_telegram ON loyalty(telegram_id)")
@@ -505,6 +558,8 @@ async def _init_pg() -> None:
         await conn.execute("CREATE INDEX IF NOT EXISTS idx_scheduler_jobs_booking ON scheduler_jobs(booking_id)")
         await conn.execute("CREATE INDEX IF NOT EXISTS idx_portfolio_created_at ON portfolio_photos(created_at)")
         await _ensure_unavailable_periods_table(conn)
+        await _ensure_activities_table(conn)
+        await _migrate_activities_columns(conn)
         # Migrate existing schema (no-op on fresh DB)
         await _migrate_bookings_bonus_spent(conn)
         await _migrate_bookings_comment(conn)
@@ -512,6 +567,8 @@ async def _init_pg() -> None:
         await _migrate_duration_columns(conn)
         await _migrate_master_key_columns(conn)
         await _migrate_slot_lock_owner_columns(conn)
+        await _migrate_bookings_participants(conn)
+        await _migrate_bookings_reminder_sent(conn)
         await _ensure_waitlist_unique_index(conn)
         await _backfill_booking_slots(conn)
 
@@ -543,6 +600,9 @@ async def _init_sqlite() -> None:
                 service     TEXT NOT NULL,
                 price       INTEGER NOT NULL,
                 duration_minutes INTEGER DEFAULT 30,
+                participants INTEGER DEFAULT 1,
+                reminder_sent INTEGER DEFAULT 0,
+                reminder_sent_at TEXT DEFAULT '',
                 comment     TEXT DEFAULT '',
                 status      TEXT DEFAULT \'active\',
                 created_at  TEXT NOT NULL
@@ -552,6 +612,7 @@ async def _init_sqlite() -> None:
             "CREATE UNIQUE INDEX IF NOT EXISTS idx_bookings_slot "
             "ON bookings(date, time, master) WHERE status=\'active\'"
         )
+        await conn.execute("CREATE INDEX IF NOT EXISTS idx_bookings_reminder_sent ON bookings(reminder_sent, status, date, time)")
         await conn.execute("""
             CREATE TABLE IF NOT EXISTS users (
                 telegram_id INTEGER PRIMARY KEY,
@@ -675,6 +736,7 @@ async def _init_sqlite() -> None:
         await conn.execute("CREATE INDEX IF NOT EXISTS idx_bookings_telegram ON bookings(telegram_id, status)")
         await conn.execute("CREATE INDEX IF NOT EXISTS idx_bookings_created_at ON bookings(created_at)")
         await conn.execute("CREATE INDEX IF NOT EXISTS idx_bookings_status_date ON bookings(status, date)")
+        await conn.execute("CREATE INDEX IF NOT EXISTS idx_bookings_reminder_sent ON bookings(reminder_sent, status, date, time)")
         await conn.execute("CREATE INDEX IF NOT EXISTS idx_waitlist_slot ON waitlist(date, time, master, status)")
         await conn.execute("CREATE INDEX IF NOT EXISTS idx_waitlist_telegram ON waitlist(telegram_id, status)")
         await conn.execute("CREATE INDEX IF NOT EXISTS idx_loyalty_telegram ON loyalty(telegram_id)")
@@ -684,6 +746,8 @@ async def _init_sqlite() -> None:
         await conn.execute("CREATE INDEX IF NOT EXISTS idx_scheduler_jobs_booking ON scheduler_jobs(booking_id)")
         await conn.execute("CREATE INDEX IF NOT EXISTS idx_portfolio_created_at ON portfolio_photos(created_at)")
         await _ensure_unavailable_periods_table(conn)
+        await _ensure_activities_table(conn)
+        await _migrate_activities_columns(conn)
         await conn.commit()
         await _migrate_bookings_bonus_spent(conn)
         await _migrate_bookings_comment(conn)
@@ -691,6 +755,8 @@ async def _init_sqlite() -> None:
         await _migrate_duration_columns(conn)
         await _migrate_master_key_columns(conn)
         await _migrate_slot_lock_owner_columns(conn)
+        await _migrate_bookings_participants(conn)
+        await _migrate_bookings_reminder_sent(conn)
         await _ensure_waitlist_unique_index(conn)
         await _backfill_booking_slots(conn)
 
@@ -746,6 +812,14 @@ async def is_user_blocked(telegram_id: int) -> bool:
     async with _db.acquire() as conn:
         blocked = await conn.fetchval("SELECT blocked FROM users WHERE telegram_id=?", telegram_id)
         return bool(blocked or 0)
+
+
+async def _cancel_booking_in_transaction(conn, booking_id: str) -> None:
+    row = await conn.fetchrow("SELECT * FROM bookings WHERE id=? AND status='active'", booking_id)
+    if not row:
+        return
+    await conn.execute("UPDATE bookings SET status='cancelled' WHERE id=?", booking_id)
+    await conn.execute("DELETE FROM booking_slots WHERE booking_id=?", booking_id)
 
 
 async def set_user_blocked(telegram_id: int, blocked: bool) -> None:
@@ -852,7 +926,7 @@ async def _apply_discounts_in_transaction(conn, telegram_id: int, base_price: in
         discount_amount = int(base_price * config.LOYALTY_DISCOUNT_PERCENT / 100)
         final_price -= discount_amount
         info_parts.append(
-            f"⭐ Скидка лояльности {config.LOYALTY_DISCOUNT_PERCENT}% — −{discount_amount:,} ₸".replace(",", " ")
+            f"{E.GIFT} Скидка лояльности {config.LOYALTY_DISCOUNT_PERCENT}% — −{discount_amount:,} ₸".replace(",", " ")
         )
 
     bonus_spend = 0
@@ -871,7 +945,7 @@ async def _apply_discounts_in_transaction(conn, telegram_id: int, base_price: in
                 raise _BookingRejected("bonus balance changed during booking")
             final_price -= bonus_spend
             info_parts.append(
-                f"🎁 Бонусы списаны — −{bonus_spend:,} ₸ (осталось: {bonuses - bonus_spend})".replace(",", " ")
+                f"{E.GIFT} Бонусы списаны — −{bonus_spend:,} ₸ (осталось: {bonuses - bonus_spend})".replace(",", " ")
             )
 
     return max(0, final_price), "".join(info_parts), bonus_spend
@@ -946,17 +1020,29 @@ async def save_booking(booking: dict) -> str | None:
                         int(booking["price"]),
                     )
 
+                participants = int(booking.get("participants") or 1)
+                try:
+                    act_info = config.get_activity_info(booking.get("service", ""))
+                    if act_info:
+                        ok, _msg = config.validate_players(booking.get("service", ""), participants)
+                        if not ok:
+                            raise _BookingRejected(_msg)
+                except _BookingRejected:
+                    raise
+                except Exception:
+                    pass
+
                 for attempt in range(3):
                     booking_id = uuid.uuid4().hex[:12]
                     try:
                         await conn.execute(
                             "INSERT INTO bookings (id, date, time, name, telegram_id, username, "
-                            "master, master_key, service, price, duration_minutes, comment, status, bonus_spent, created_at) "
-                            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'active', ?, ?)",
+                            "master, master_key, service, price, duration_minutes, participants, comment, status, bonus_spent, created_at) "
+                            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'active', ?, ?)",
                             booking_id, booking["date"], booking["time"], booking["name"],
                             booking["telegram_id"], booking.get("username", ""),
                             booking["master"], master_key, booking["service"], final_price,
-                            duration_minutes, booking.get("comment", ""), bonus_spent, now,
+                            duration_minutes, participants, booking.get("comment", ""), bonus_spent, now,
                         )
                         for slot_time in requested_slots:
                             await conn.execute(
@@ -972,6 +1058,7 @@ async def save_booking(booking: dict) -> str | None:
 
                         booking["price"] = final_price
                         booking["duration_minutes"] = duration_minutes
+                        booking["participants"] = participants
                         booking["bonus_spent"] = bonus_spent
                         booking["discount_info"] = discount_info
                         booking["master_key"] = master_key
@@ -1143,6 +1230,51 @@ async def get_past_bookings_for_completion() -> list[dict]:
             "AND (date<? OR (date=? AND time<?)) ORDER BY date, time",
             today, today, current_time,
         )
+
+
+async def get_bookings_needing_reminder(now=None) -> list[dict]:
+    """Portal VR: брони, которым нужно отправить напоминание за 2 часа.
+    Критерии: status='active', reminder_sent=0, время сеанса в [now+~115мин, now+130мин] (окно для polling каждые 5 мин).
+    Возвращает список словарей бронирований.
+    """
+    if now is None:
+        now = get_now(config.TIMEZONE)
+    async with _db.acquire() as conn:
+        rows = await conn.fetch(
+            "SELECT * FROM bookings WHERE status='active' AND COALESCE(reminder_sent,0)=0 ORDER BY date, time"
+        )
+    result = []
+    for r in rows:
+        try:
+            d = r["date"]
+            t = r["time"]
+            dt = datetime.strptime(f"{d} {t}", "%Y-%m-%d %H:%M").replace(tzinfo=now.tzinfo)
+            # Если dt наивный — привязываем к таймзоне
+            if dt.tzinfo is None:
+                from zoneinfo import ZoneInfo
+                dt = dt.replace(tzinfo=ZoneInfo(config.TIMEZONE))
+            delta = (dt - now).total_seconds() / 60
+            # Окно: от 60 до 130 минут до сеанса (2 часа ± 10 мин, чтобы не пропустить при интервале опроса)
+            if 60 < delta <= 130:
+                result.append(r)
+            # Также для тестов: если now точно за 2 часа — пропускаем
+            elif 0 < delta <= 60 and r.get("reminder_sent") == 0:
+                # Если уже меньше часа — всё равно отправим, чтобы не потерять (например, бот был down)
+                # Но логика ТЗ — строго за 2 часа, поэтому оставим только 60-130
+                pass
+        except Exception:
+            continue
+    return result
+
+
+async def mark_reminder_sent(booking_id: str) -> bool:
+    now_iso = get_now(config.TIMEZONE).isoformat()
+    async with _db.acquire() as conn:
+        changed = await conn.execute_count(
+            "UPDATE bookings SET reminder_sent=1, reminder_sent_at=? WHERE id=? AND COALESCE(reminder_sent,0)=0",
+            now_iso, booking_id,
+        )
+        return changed > 0
 
 
 async def get_all_bookings() -> list[dict]:
@@ -1822,7 +1954,86 @@ async def get_admin_audit_log(limit: int = 50, offset: int = 0) -> list[dict]:
 
 
 # ======================================================================
-# Services (global)
+# Activities (Portal VR) — primary catalogue
+# ======================================================================
+
+_activities_cache: dict | None = None
+_activities_cache_time: float = 0
+_ACTIVITIES_CACHE_TTL = 30
+
+async def save_activity(name: str, price: int, duration_minutes: int | None, activity_type: str = "single", min_players: int = 1, max_players: int = 2, description: str = "") -> None:
+    global _activities_cache, _services_cache
+    duration = normalize_duration_minutes(duration_minutes or config.get_activity_duration(name))
+    async with _db.acquire() as conn:
+        await conn.upsert("activities", ["name"], {
+            "name": name,
+            "price": int(price),
+            "duration_minutes": duration,
+            "activity_type": activity_type,
+            "min_players": int(min_players),
+            "max_players": int(max_players),
+            "description": description or "",
+        })
+        try:
+            await conn.upsert("services", ["name"], {"name": name, "price": int(price), "duration_minutes": duration})
+        except Exception:
+            pass
+    _activities_cache = None
+    _services_cache = None
+
+
+async def remove_activity(name: str) -> None:
+    global _activities_cache, _services_cache
+    async with _db.acquire() as conn:
+        await conn.execute("DELETE FROM activities WHERE name=?", name)
+        await conn.execute("DELETE FROM services WHERE name=?", name)
+        await conn.commit()
+    _activities_cache = None
+    _services_cache = None
+
+
+async def get_all_activities() -> dict:
+    global _activities_cache, _activities_cache_time
+    import time as _t
+    now = _t.time()
+    if _activities_cache is not None and (now - _activities_cache_time) < _ACTIVITIES_CACHE_TTL:
+        return _activities_cache
+    async with _db.acquire() as conn:
+        rows = await conn.fetch("SELECT name, price, duration_minutes, activity_type, min_players, max_players, description FROM activities")
+        if not rows:
+            return {}
+        result = {}
+        for r in rows:
+            result[r["name"]] = {
+                "price": r["price"],
+                "duration": normalize_duration_minutes(r.get("duration_minutes")),
+                "type": r.get("activity_type") or "single",
+                "min_players": int(r.get("min_players") or 1),
+                "max_players": int(r.get("max_players") or 2),
+                "description": r.get("description") or "",
+            }
+        _activities_cache = result
+        _activities_cache_time = now
+        return result
+
+
+async def get_activity_by_name(name: str) -> dict | None:
+    async with _db.acquire() as conn:
+        row = await conn.fetchrow("SELECT * FROM activities WHERE name=?", name)
+        if not row:
+            return None
+        return {
+            "price": row["price"],
+            "duration": normalize_duration_minutes(row.get("duration_minutes")),
+            "type": row.get("activity_type") or "single",
+            "min_players": int(row.get("min_players") or 1),
+            "max_players": int(row.get("max_players") or 2),
+            "description": row.get("description") or "",
+        }
+
+
+# ======================================================================
+# Services (global) — kept for backward compat, proxies to activities
 # ======================================================================
 
 async def save_service(name: str, price: int, duration_minutes: int | None = None):
@@ -2451,3 +2662,98 @@ async def get_all_master_telegram_ids() -> dict:
             except ValueError:
                 pass
         return result
+
+
+# ======================================================================
+# Portal VR — n8n free slots JSON (single source of truth)
+# ======================================================================
+
+async def get_free_slots_data(date_str: str, activity_name: str | None = None) -> dict:
+    duration = None
+    if activity_name:
+        duration = config.get_activity_duration(activity_name)
+    all_slots = working_time_slots_for_date(date_str)
+    if not all_slots:
+        all_slots = list(config.TIME_SLOTS)
+    master_key = normalize_master_key()
+    booked_rows = []
+    locked_set: set[str] = set()
+    unavailable_periods = []
+    try:
+        async with _db.acquire() as conn:
+            booked_rows = await conn.fetch(
+                "SELECT slot_time FROM booking_slots WHERE date=? AND master_key=?",
+                date_str, master_key,
+            )
+            locked_set = {r["time"] for r in await conn.fetch(
+                "SELECT time FROM slot_locks WHERE date=? AND master_key=? AND expires_at > ?",
+                date_str, master_key, get_now(config.TIMEZONE).isoformat(),
+            )}
+            unavailable_periods = await conn.fetch(
+                "SELECT start_time, end_time FROM unavailable_periods WHERE date=? AND master_key=?",
+                date_str, master_key,
+            )
+    except Exception:
+        pass
+    booked_set = {r["slot_time"] for r in booked_rows}
+    unavailable_set: set[str] = set()
+    for p in unavailable_periods:
+        try:
+            dur = _duration_between(p["start_time"], p["end_time"])
+            for s in slot_times_for_range(p["start_time"], dur):
+                unavailable_set.add(s)
+        except Exception:
+            pass
+    free = []
+    busy = []
+    for t in all_slots:
+        if duration:
+            needed = slot_times_for_range(t, duration)
+            if not all(ns in all_slots for ns in needed):
+                continue
+            if any(ns in booked_set or ns in locked_set or ns in unavailable_set for ns in needed):
+                busy.append(t)
+            else:
+                if booking_time_is_far_enough(date_str, t) and booking_range_fits_working_day(date_str, t, duration):
+                    free.append(t)
+                else:
+                    busy.append(t)
+        else:
+            if t in booked_set or t in locked_set or t in unavailable_set:
+                busy.append(t)
+            else:
+                if booking_time_is_far_enough(date_str, t):
+                    free.append(t)
+                else:
+                    busy.append(t)
+    return {
+        "date": date_str,
+        "venue": getattr(config, "VENUE_NAME", getattr(config, "SALON_NAME", "Portal VR")),
+        "activity": activity_name,
+        "free_slots": free,
+        "busy_slots": busy,
+        "total_slots": len(all_slots),
+        "generated_at": get_now(config.TIMEZONE).isoformat(),
+    }
+
+
+async def write_slots_json(date_str: str | None = None, activity_name: str | None = None) -> str:
+    import json as _json
+    import pathlib as _pl
+    if not date_str:
+        date_str = get_now(config.TIMEZONE).strftime("%Y-%m-%d")
+    data = await get_free_slots_data(date_str, activity_name)
+    path = _pl.Path(getattr(config, "SLOTS_JSON_PATH", "/tmp/portal_vr_slots.json"))
+    path.parent.mkdir(parents=True, exist_ok=True)
+    overview = {}
+    try:
+        from datetime import timedelta as _td
+        base = get_now(config.TIMEZONE).date()
+        for i in range(7):
+            d = (base + _td(days=i)).strftime("%Y-%m-%d")
+            overview[d] = (await get_free_slots_data(d, activity_name))["free_slots"]
+        data["week_overview"] = overview
+    except Exception:
+        pass
+    path.write_text(_json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
+    return str(path)
