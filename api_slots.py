@@ -58,11 +58,18 @@ async def get_week_payload(activity: str | None = None) -> dict:
     }
 
 def _check_api_key(request) -> bool:
-    expected = getattr(config, "ADMIN_API_KEY", "") or getattr(config, "SLOTS_API_KEY", "")
+    expected = (getattr(config, "ADMIN_API_KEY", "") or getattr(config, "SLOTS_API_KEY", "") or "").strip()
     if not expected:
         return True
-    provided = request.headers.get("X-API-Key", "") or request.query.get("api_key", "")
-    return provided == expected
+    provided = (request.headers.get("X-API-Key", "") or request.query.get("api_key", "") or "").strip()
+    ok = provided == expected
+    if not ok:
+        # Debug без утечки секрета — только длины и факт совпадения
+        logger.warning(
+            "slots API auth failed: expected_len=%s provided_len=%s match=%s path=%s",
+            len(expected), len(provided), ok, request.path,
+        )
+    return ok
 
 def register_slots_routes(app):
     from aiohttp import web
