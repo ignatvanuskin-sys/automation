@@ -549,7 +549,6 @@ async def _init_pg() -> None:
                 created_at  TEXT NOT NULL
             )
         """)
-        await conn.execute("CREATE INDEX IF NOT EXISTS idx_reviews_published ON reviews(published, rating, created_at)")
         await conn.execute("""
             CREATE TABLE IF NOT EXISTS settings (
                 key   TEXT PRIMARY KEY,
@@ -743,7 +742,6 @@ async def _init_sqlite() -> None:
                 created_at  TEXT NOT NULL
             )
         """)
-        await conn.execute("CREATE INDEX IF NOT EXISTS idx_reviews_published ON reviews(published, rating, created_at)")
         await conn.execute("""
             CREATE TABLE IF NOT EXISTS settings (
                 key   TEXT PRIMARY KEY,
