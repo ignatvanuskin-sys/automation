@@ -44,6 +44,7 @@ async def test_slots_today_with_date_and_activity_filter(db, monkeypatch):
     await client.start_server()
     try:
         monkeypatch.setattr(config, "ADMIN_API_KEY", "")
+        monkeypatch.setattr(config, "SLOTS_API_KEY", "")
         resp = await client.get("/api/slots", params={"date": "2026-12-21", "activity": "VR Шутер"})
         assert resp.status == 200
         data = await resp.json()
@@ -62,6 +63,7 @@ async def test_week_overview_route(db, monkeypatch):
     await client.start_server()
     try:
         monkeypatch.setattr(config, "ADMIN_API_KEY", "")
+        monkeypatch.setattr(config, "SLOTS_API_KEY", "")
         resp = await client.get("/api/slots/week")
         assert resp.status == 200
         data = await resp.json()

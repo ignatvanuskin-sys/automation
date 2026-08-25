@@ -99,8 +99,10 @@ BOT_MODE = os.getenv("BOT_MODE", "polling").strip().lower()
 WEBHOOK_URL = os.getenv("WEBHOOK_URL", "").strip().rstrip("/")
 WEBHOOK_PATH = os.getenv("WEBHOOK_PATH", "/webhook").strip() or "/webhook"
 WEBHOOK_SECRET_TOKEN = os.getenv("SECRET_TOKEN", "").strip()
-WEBHOOK_HOST = os.getenv("WEBHOOK_HOST", "0.0.0.0")
+WEBHOOK_HOST = os.getenv("WEBHOOK_HOST", "0.0.0.0").strip() or "0.0.0.0"
+# Railway: PORT динамический, должен иметь приоритет над WEBHOOK_PORT, 8080 только дефолт для локально
 WEBHOOK_PORT = _env_int("PORT", _env_int("WEBHOOK_PORT", 8080, minimum=1), minimum=1)
+PORT = WEBHOOK_PORT  # алиас для явности
 POLLING_CONFLICT_RETRIES = _env_int("POLLING_CONFLICT_RETRIES", 24, minimum=1)
 POLLING_CONFLICT_RETRY_DELAY = _env_float("POLLING_CONFLICT_RETRY_DELAY", 5.0)
 REQUIRE_REDIS_FSM = _env_bool("REQUIRE_REDIS_FSM", APP_ENV in {"prod", "production"})
@@ -125,6 +127,8 @@ VENUE_WORKING_HOURS = os.getenv("VENUE_WORKING_HOURS", os.getenv("SALON_WORKING_
 SALON_WORKING_HOURS = VENUE_WORKING_HOURS
 SALON_LOCATION_LAT = float(os.getenv("SALON_LOCATION_LAT", "0.0") or "0.0")
 SALON_LOCATION_LON = float(os.getenv("SALON_LOCATION_LON", "0.0") or "0.0")
+PORTFOLIO_SITE_URL = os.getenv("PORTFOLIO_SITE_URL", "https://dior-nu.vercel.app/")
+PORTFOLIO_SITE_TITLE = os.getenv("PORTFOLIO_SITE_TITLE", "Портфолио Dior")
 
 def _make_activities_copy() -> dict:
     return {

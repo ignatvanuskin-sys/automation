@@ -99,9 +99,22 @@ async def cb_portfolio(callback: CallbackQuery):
     try:
         photos = await storage.get_portfolio_photos(limit=1, offset=0)
         links = await storage.get_social_links()
+        # fallback: если соц-ссылок нет, показать сайт-портфолио из конфига
+        if not links:
+            links = [{"platform": getattr(config, "PORTFOLIO_SITE_TITLE", "Портфолио"), "url": getattr(config, "PORTFOLIO_SITE_URL", "https://dior-nu.vercel.app/")}]
         if not photos:
             text = messages.portfolio_empty_text()
-            await edit_with_retry(callback.message, text, reply_markup=keyboards.back_to_main_kb(), parse_mode="HTML")
+            # показать ссылку на портфолио даже когда фото нет
+            from aiogram.types import InlineKeyboardMarkup, InlineKeyboardButton
+            rows = []
+            for i in range(0, len(links), 2):
+                row = []
+                for link in links[i:i+2]:
+                    row.append(InlineKeyboardButton(text=link["platform"], url=link["url"]))
+                rows.append(row)
+            rows.append([InlineKeyboardButton(text="Назад в меню", callback_data="main_menu")])
+            kb = InlineKeyboardMarkup(inline_keyboard=rows)
+            await edit_with_retry(callback.message, text, reply_markup=kb, parse_mode="HTML")
             await callback.answer()
             return
 

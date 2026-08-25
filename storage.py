@@ -169,8 +169,21 @@ async def _get_table_columns(conn, table_name: str) -> set[str]:
 async def _add_column_if_missing(conn, table_name: str, column_name: str, definition: str) -> None:
     existing = await _get_table_columns(conn, table_name)
     if column_name not in existing:
-        await conn.execute(f"ALTER TABLE {table_name} ADD COLUMN {definition}")
-        await conn.commit()
+        try:
+            await conn.execute(f"ALTER TABLE {table_name} ADD COLUMN {definition}")
+            await conn.commit()
+        except Exception as e:
+            # TOCTOU: при конкурентном старте нескольких процессов (реплики Railway,
+            # несколько workers) другая копия может добавить колонку между нашим
+            # SELECT и ALTER. 'duplicate column name' здесь — не ошибка, а успех.
+            msg = str(e).lower()
+            if "duplicate column" in msg or "already exists" in msg:
+                logger.info(
+                    "column %s.%s already added by concurrent process (ignored)",
+                    table_name, column_name,
+                )
+                return
+            raise
 
 
 async def _migrate_bookings_bonus_spent(conn) -> None:
@@ -245,6 +258,18 @@ async def _migrate_bookings_reminder_sent(conn) -> None:
     await _add_column_if_missing(conn, "bookings", "reminder_sent_at", "reminder_sent_at TEXT DEFAULT ''")
 
 
+async def _migrate_reviews_published(conn) -> None:
+    """Reviews: published flag + client_name для API n8n."""
+    await _add_column_if_missing(conn, "reviews", "client_name", "client_name TEXT DEFAULT ''")
+    await _add_column_if_missing(conn, "reviews", "published", "published INTEGER DEFAULT 0")
+    await _add_column_if_missing(conn, "reviews", "published_at", "published_at TEXT DEFAULT ''")
+    try:
+        await conn.execute("CREATE INDEX IF NOT EXISTS idx_reviews_published ON reviews(published, rating, created_at)")
+        await conn.commit()
+    except Exception:
+        pass
+
+
 async def _ensure_activities_table(conn) -> None:
     """Portal VR: activities catalogue table."""
     if _db.is_postgres():
@@ -279,6 +304,30 @@ async def _migrate_activities_columns(conn) -> None:
     await _add_column_if_missing(conn, "activities", "min_players", "min_players INTEGER DEFAULT 1")
     await _add_column_if_missing(conn, "activities", "max_players", "max_players INTEGER DEFAULT 2")
     await _add_column_if_missing(conn, "activities", "description", "description TEXT DEFAULT ''")
+
+
+async def _seed_default_portfolio_site(conn) -> None:
+    """Seed https://dior-nu.vercel.app/ as portfolio if no links yet."""
+    try:
+        count = await conn.fetchval("SELECT COUNT(*) FROM social_links")
+        if (count or 0) == 0:
+            import config as _cfg
+            url = getattr(_cfg, "PORTFOLIO_SITE_URL", "https://dior-nu.vercel.app/")
+            title = getattr(_cfg, "PORTFOLIO_SITE_TITLE", "Портфолио Dior")
+            now = get_now(_cfg.TIMEZONE).isoformat()
+            if _db.is_postgres():
+                await conn.execute(
+                    "INSERT INTO social_links (platform, url, created_at) VALUES (?, ?, ?) ON CONFLICT DO NOTHING",
+                    title, url, now,
+                )
+            else:
+                await conn.execute(
+                    "INSERT OR IGNORE INTO social_links (platform, url, created_at) VALUES (?, ?, ?)",
+                    title, url, now,
+                )
+                await conn.commit()
+    except Exception:
+        pass
 
 
 async def _ensure_waitlist_unique_index(conn) -> None:
@@ -395,7 +444,26 @@ async def init_db() -> None:
     if _db.is_postgres():
         await _init_pg()
     else:
-        await _init_sqlite()
+        # SQLite: при одновременном старте нескольких процессов (Railway реплики,
+        # несколько workers) параллельные DDL в _init_sqlite могут дать
+        # 'database is locked'. Ретраим инициализацию с экспоненциальной паузой.
+        import asyncio as _asyncio
+        last_exc: Exception | None = None
+        for attempt in range(10):
+            try:
+                await _init_sqlite()
+                return
+            except Exception as e:  # noqa: BLE001
+                last_exc = e
+                msg = str(e).lower()
+                if "locked" not in msg and "busy" not in msg:
+                    raise
+                logger.warning(
+                    "init_db SQLite locked (attempt %s/10): %s; retrying...",
+                    attempt + 1, e,
+                )
+                await _asyncio.sleep(0.5 * (2 ** min(attempt, 4)))
+        raise last_exc
 
 
 async def _init_pg() -> None:
@@ -475,9 +543,13 @@ async def _init_pg() -> None:
                 telegram_id BIGINT NOT NULL,
                 rating      INTEGER NOT NULL,
                 comment     TEXT DEFAULT \'\',
+                client_name TEXT DEFAULT \'\',
+                published   INTEGER DEFAULT 0,
+                published_at TEXT DEFAULT \'\',
                 created_at  TEXT NOT NULL
             )
         """)
+        await conn.execute("CREATE INDEX IF NOT EXISTS idx_reviews_published ON reviews(published, rating, created_at)")
         await conn.execute("""
             CREATE TABLE IF NOT EXISTS settings (
                 key   TEXT PRIMARY KEY,
@@ -569,8 +641,10 @@ async def _init_pg() -> None:
         await _migrate_slot_lock_owner_columns(conn)
         await _migrate_bookings_participants(conn)
         await _migrate_bookings_reminder_sent(conn)
+        await _migrate_reviews_published(conn)
         await _ensure_waitlist_unique_index(conn)
         await _backfill_booking_slots(conn)
+        await _seed_default_portfolio_site(conn)
 
 
 async def _init_sqlite() -> None:
@@ -663,9 +737,13 @@ async def _init_sqlite() -> None:
                 telegram_id INTEGER NOT NULL,
                 rating      INTEGER NOT NULL,
                 comment     TEXT DEFAULT \'\',
+                client_name TEXT DEFAULT \'\',
+                published   INTEGER DEFAULT 0,
+                published_at TEXT DEFAULT \'\',
                 created_at  TEXT NOT NULL
             )
         """)
+        await conn.execute("CREATE INDEX IF NOT EXISTS idx_reviews_published ON reviews(published, rating, created_at)")
         await conn.execute("""
             CREATE TABLE IF NOT EXISTS settings (
                 key   TEXT PRIMARY KEY,
@@ -757,8 +835,10 @@ async def _init_sqlite() -> None:
         await _migrate_slot_lock_owner_columns(conn)
         await _migrate_bookings_participants(conn)
         await _migrate_bookings_reminder_sent(conn)
+        await _migrate_reviews_published(conn)
         await _ensure_waitlist_unique_index(conn)
         await _backfill_booking_slots(conn)
+        await _seed_default_portfolio_site(conn)
 
 
 # ======================================================================
@@ -1769,7 +1849,7 @@ async def get_user_by_ref_code(ref_code: str) -> dict | None:
 # Reviews
 # ======================================================================
 
-async def save_review(booking_id: str, telegram_id: int, rating: int, comment: str = "") -> bool:
+async def save_review(booking_id: str, telegram_id: int, rating: int, comment: str = "", client_name: str | None = None) -> bool:
     async with _db.acquire() as conn:
         booking = await conn.fetchrow(
             "SELECT telegram_id, status FROM bookings WHERE id=?", booking_id
@@ -1783,9 +1863,17 @@ async def save_review(booking_id: str, telegram_id: int, rating: int, comment: s
         )
         if dup:
             return False
+        # client_name fallback to telegram name if not provided
+        if client_name is None:
+            # try to get from users or bookings
+            try:
+                user = await conn.fetchrow("SELECT first_name FROM users WHERE telegram_id=?", telegram_id)
+                client_name = (user["first_name"] if user and user["first_name"] else booking.get("name", "")) if isinstance(user, dict) else ""
+            except Exception:
+                client_name = ""
         await conn.execute(
-            "INSERT INTO reviews (booking_id, telegram_id, rating, comment, created_at) VALUES (?, ?, ?, ?, ?)",
-            booking_id, telegram_id, rating, comment, get_now(config.TIMEZONE).isoformat(),
+            "INSERT INTO reviews (booking_id, telegram_id, rating, comment, client_name, published, created_at) VALUES (?, ?, ?, ?, ?, 0, ?)",
+            booking_id, telegram_id, rating, comment, client_name or "", get_now(config.TIMEZONE).isoformat(),
         )
         await conn.commit()
         return True
@@ -1794,6 +1882,30 @@ async def save_review(booking_id: str, telegram_id: int, rating: int, comment: s
 async def get_reviews() -> list[dict]:
     async with _db.acquire() as conn:
         return await conn.fetch("SELECT * FROM reviews ORDER BY created_at DESC")
+
+
+async def get_latest_unpublished_review() -> dict | None:
+    """Для API: свежий неопубликованный отзыв rating>=4 и непустой текст."""
+    async with _db.acquire() as conn:
+        row = await conn.fetchrow(
+            "SELECT * FROM reviews WHERE published=0 AND rating>=4 AND TRIM(COALESCE(comment,''))<>'' ORDER BY created_at DESC LIMIT 1"
+        )
+        return row
+
+
+async def mark_review_published(review_id: int) -> bool:
+    now_iso = get_now(config.TIMEZONE).isoformat()
+    async with _db.acquire() as conn:
+        changed = await conn.execute_count(
+            "UPDATE reviews SET published=1, published_at=? WHERE id=? AND published=0",
+            now_iso, review_id,
+        )
+        return changed > 0
+
+
+async def get_review_by_booking(booking_id: str) -> dict | None:
+    async with _db.acquire() as conn:
+        return await conn.fetchrow("SELECT * FROM reviews WHERE booking_id=? ORDER BY created_at DESC LIMIT 1", booking_id)
 
 
 # ======================================================================

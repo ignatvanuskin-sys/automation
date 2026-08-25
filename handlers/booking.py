@@ -770,10 +770,44 @@ async def cb_review(callback: CallbackQuery, state: FSMContext):
     if rating < 1 or rating > 5:
         await callback.answer("Оценка должна быть от 1 до 5", show_alert=True)
         return
+    # Защита от спама: один отзыв на бронь
+    existing = await storage.get_review_by_booking(booking_id)
+    if existing:
+        await callback.answer("Вы уже оставляли отзыв", show_alert=True)
+        return
+    # Низкая оценка 1-3 — не просим публичный текст, благодарим и уведомляем владельца
+    if rating <= 3:
+        # сохраняем оценку без текста, с именем клиента
+        client_name = callback.from_user.first_name or callback.from_user.username or ""
+        saved = await storage.save_review(booking_id, callback.from_user.id, rating, "", client_name=client_name)
+        if saved:
+            try:
+                await callback.message.edit_text(f"{E.CHECK} Спасибо за обратную связь! {E.BOT}\n\nМы учтём ваш отзыв.", reply_markup=keyboards.back_to_main_kb(), parse_mode="HTML")
+            except Exception:
+                await callback.message.answer(f"{E.CHECK} Спасибо за обратную связь! {E.BOT}", reply_markup=keyboards.back_to_main_kb(), parse_mode="HTML")
+            # уведомить владельца в служебный чат для внутреннего разбора (не для публикации)
+            try:
+                booking = await storage.get_booking_with_user(booking_id)
+                if booking:
+                    low_text = f"{E.INFO} Низкая оценка {rating}/5 {E.BOT}\n{booking_id}: {html.escape(booking.get('name',''))} — {html.escape(booking.get('service',''))} {keyboards._format_date(booking['date'])} {booking['time']}\nКлиент: {html.escape(client_name)}"
+                    # используем notify_admins если есть bot, иначе лог
+                    try:
+                        await notify_admins(callback.bot, low_text)
+                    except Exception:
+                        logger.info(f"low rating {rating} for {booking_id}")
+            except Exception as e:
+                logger.warning(f"low rating notify failed: {e}")
+        else:
+            await callback.answer("Вы уже оставляли отзыв", show_alert=True)
+            return
+        await state.clear()
+        await callback.answer()
+        return
+    # Высокая оценка 4-5 — просим текст
     await state.update_data(review_booking_id=booking_id, review_rating=rating)
     await state.set_state(BookingStates.enter_review_comment)
     stars = f"{E.GIFT}" * rating
-    text = f"Спасибо за оценку! {stars} {E.BOT}\n\n{E.PAPERCLIP} Хочешь оставить комментарий?\n\nНапиши отзыв или нажми «Пропустить»:"
+    text = f"Спасибо за оценку! {stars} {E.BOT}\n\n{E.PAPERCLIP} Хочешь оставить комментарий? Напиши пару слов о впечатлениях или нажми «Пропустить»."
     await _safe_edit(callback.message, text, reply_markup=keyboards.skip_comment_kb(), parse_mode="HTML")
     await callback.answer()
 
@@ -793,7 +827,8 @@ async def handle_review_comment(message: Message, state: FSMContext):
         await message.answer(f"{E.CROSS} Ошибка. Попробуй заново.", parse_mode="HTML")
         await state.clear()
         return
-    saved = await storage.save_review(booking_id, message.from_user.id, rating, comment)
+    client_name = message.from_user.first_name or message.from_user.username or ""
+    saved = await storage.save_review(booking_id, message.from_user.id, rating, comment, client_name=client_name)
     if saved:
         await message.answer(f"{E.CHECK} Спасибо за отзыв! {E.BOT}\n\n{E.GIFT} Оценка: {rating}/5\n{E.PAPERCLIP} {html.escape(comment)}", reply_markup=keyboards.back_to_main_kb(), parse_mode="HTML")
     else:
@@ -808,7 +843,8 @@ async def cb_skip_comment(callback: CallbackQuery, state: FSMContext):
     if not booking_id or not rating:
         await callback.answer(f"{E.CROSS} Ошибка", show_alert=True)
         return
-    saved = await storage.save_review(booking_id, callback.from_user.id, rating, "")
+    client_name = callback.from_user.first_name or callback.from_user.username or ""
+    saved = await storage.save_review(booking_id, callback.from_user.id, rating, "", client_name=client_name)
     if saved:
         try:
             await callback.message.edit_text(f"{E.CHECK} Спасибо за оценку! {E.GIFT} {rating}/5 {E.BOT}", reply_markup=keyboards.back_to_main_kb())

@@ -46,35 +46,39 @@ tests/          — pytest, 368 passed
 Логика занятости переиспользована из nailshop: `booking_slots` + `slot_locks` + `unavailable_periods`, проверка `time_ranges_overlap`, транзакции.
 
 ## n8n интеграция — единый источник правды (проверено на живом боте)
-API стартует **вместе с ботом** (polling и webhook) на `WEBHOOK_HOST:WEBHOOK_PORT` (по умолчанию `0.0.0.0:8080`, см. `.env` `WEBHOOK_HOST`/`WEBHOOK_PORT`/`PORT`), отдельной команды не нужно.
+API стартует **вместе с ботом** (polling и webhook) на `0.0.0.0:${PORT}` — порт берётся из переменной окружения `PORT` (Railway) с фолбэком `WEBHOOK_PORT`/`8080` для локально, `WEBHOOK_HOST` по умолчанию `0.0.0.0` (не `127.0.0.1`), отдельной команды не нужно. Лог при старте: `Slots API server started on 0.0.0.0:3000 (PORT env: 3000)` / `Webhook server listening on 0.0.0.0:8080`.
 
 **Эндпоинты (живая БД, формат ТЗ):**
-- `GET /api/slots/today` → `{ "free": ["17:30",...], "busy": [...], "total": 24, "free_slots": [...], "busy_slots": [...], "total_slots":24, "date":"2026-08-22", "venue":"Portal VR", "generated_at":"..." }` — алиасы `free/busy/total` + длинные ключи для совместимости.
-- `GET /api/slots?date=YYYY-MM-DD&activity=VR%20Шутер` — слоты на дату с учётом длительности активности.
-- `GET /api/slots/week` → `{ "venue":"Portal VR", "week_overview": {"2026-08-22":{"free":[...],"busy":[...],"total":24}, ...x7}, "generated_at":"..." }` — 7 дней.
-- `GET /api/slots/file` и `GET /slots.json` — содержимое `SLOTS_JSON_PATH` (тот же JSON, файл обновляется при каждой брони).
+- `GET /health` → `{"status":"ok"}` — простой health для Railway, всегда 200 если процесс жив.
+- `GET /ready` → детальный `get_health_status()` (БД, scheduler) — для диагностики.
+- `GET /api/slots/today` → `{ "free": ["17:30",...], "busy": [...], "total": 24, "free_slots": [...], "busy_slots": [...], "total_slots":24, "date":"2026-08-22", "venue":"Portal VR", "generated_at":"..." }` — алиасы `free/busy/total` + длинные ключи.
+- `GET /api/slots?date=YYYY-MM-DD&activity=VR%20Шутер` — слоты на дату с учётом длительности.
+- `GET /api/slots/week` → `{ "venue":"Portal VR", "week_overview": {"2026-08-22":{"free":[...],"busy":[...],"total":24}, ...x7}, "generated_at":"..." }`
+- `GET /api/slots/file` и `GET /slots.json` — содержимое `SLOTS_JSON_PATH`.
 
-**Защита:** если в `.env` задан `ADMIN_API_KEY` (или `SLOTS_API_KEY`), все `/api/slots/*` требуют заголовок `X-API-Key: <key>` (или `?api_key=`), иначе `401 {"error":"unauthorized"}`. Без ключа — открыто (dev).
+**Защита:** если `ADMIN_API_KEY` задан, все `/api/slots/*` требуют `X-API-Key: <key>` (или `?api_key=`), иначе `401`. Без ключа — открыто (dev). Health (`/health`, `/ready`) без защиты.
 
-**Примеры для n8n HTTP Request:**
+**Примеры (локально `PORT=3000` и Railway):**
 ```bash
-# today
-curl -H "X-API-Key: $ADMIN_API_KEY" "http://localhost:8080/api/slots/today"
-# -> {"free":["17:30","18:00"],"busy":["10:00",...],"total":24,"date":"2026-08-22",...}
-
-# с фильтром активности
-curl -H "X-API-Key: $ADMIN_API_KEY" "http://localhost:8080/api/slots?date=2026-08-23&activity=VR%20%D0%A8%D1%83%D1%82%D0%B5%D1%80"
-
-# неделя
-curl -H "X-API-Key: $ADMIN_API_KEY" "http://localhost:8080/api/slots/week"
-# -> {"week_overview":{"2026-08-22":{"free":[...],"busy":[...],"total":24}, ...}}
-
-# файл
-curl -H "X-API-Key: $ADMIN_API_KEY" http://localhost:8080/api/slots/file
+# локально с кастомным портом — проверить что биндится именно туда
+PORT=3000 python bot.py
+# лог: Slots API server started on 0.0.0.0:3000 (PORT env: 3000)
+curl http://localhost:3000/health  # {"status":"ok"}
+curl -H "X-API-Key: $ADMIN_API_KEY" http://localhost:3000/api/slots/today
+# -> {"free":["17:30","18:00"],"busy":["10:00",...],"total":24,...}
+# Railway — PORT ставит платформа, 8080 только дефолт:
+curl -H "X-API-Key: $ADMIN_API_KEY" https://<app>.up.railway.app/api/slots/today
+curl -H "X-API-Key: $ADMIN_API_KEY" "https://<app>.up.railway.app/api/slots/week"
 ```
-В n8n: `HTTP Request` → URL `http://portal-vr:8080/api/slots/today` (или `http://127.0.0.1:8080/...` локально) + Header `X-API-Key` = `{{$env.ADMIN_API_KEY}}` → `Telegram Send Message`.
+В n8n: `HTTP Request` → URL `http://portal-vr:8080/api/slots/today` (локально) или `https://<app>.up.railway.app/api/slots/today` (prod) + Header `X-API-Key` = `{{$env.ADMIN_API_KEY}}`.
 
-Подробнее: `N8N_INTEGRATION.md` и `deploy/README.md`.
+**Отзывы для n8n:**
+- `GET /api/reviews/latest` (тот же `X-API-Key`) → `{"has_review":true,"author":"Анна","rating":5,"text":"Супер VR!","booking_id":"...","created_at":"..."}` или `{"has_review":false,...}` если нет. При выдаче `published=1` (не выдаст повторно).
+```bash
+curl -H "X-API-Key: $ADMIN_API_KEY" http://localhost:8080/api/reviews/latest
+# {"has_review":true,"author":"B","rating":5,"text":"Отлично, супер VR!"}
+curl -H "X-API-Key: $ADMIN_API_KEY" https://<app>.up.railway.app/api/reviews/latest
+```
 
 ## Быстрый старт
 ```bash

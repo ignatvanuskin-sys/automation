@@ -134,7 +134,8 @@ def portfolio_empty_text() -> str:
     return (
         f"{E.PHOTO} <b>Галерея Portal VR</b> {E.BOT}\n\n"
         "Здесь пока нет фото.\n"
-        f"Загляни позже — покажем атмосферу клуба! {E.EYE}"
+        f"Загляни позже — покажем атмосферу клуба! {E.EYE}\n\n"
+        f"{E.LINK} Портфолио: https://dior-nu.vercel.app/"
     )
 
 def portfolio_caption(photo_index: int, total: int, caption: str = "") -> str:

@@ -267,18 +267,29 @@ async def _run_polling(bot: Bot, dp: Dispatcher) -> None:
             from monitoring import get_health_status as _get_health
             _app = _web.Application()
             async def _health(request):
+                # Простой health для Railway — всегда ok если процесс жив, не зависит от БД
+                return _web.json_response({"status": "ok"})
+            async def _ready(request):
                 h = await _get_health()
                 return _web.json_response(h)
             _app.router.add_get("/health", _health)
-            _app.router.add_get("/ready", _health)
+            _app.router.add_get("/ready", _ready)
             register_slots_routes(_app)
+            try:
+                from api_reviews import register_reviews_routes
+                register_reviews_routes(_app)
+            except Exception as _e:
+                logger.warning(f"Failed to register reviews API: {_e}")
             slots_runner = _web.AppRunner(_app)
             await slots_runner.setup()
             _site = _web.TCPSite(slots_runner, config.WEBHOOK_HOST, config.WEBHOOK_PORT)
             await _site.start()
-            logger.info("Slots API (polling mode) listening on %s:%s", config.WEBHOOK_HOST, config.WEBHOOK_PORT)
+            # Явный лог для диагностики Railway 502
+            logger.info("Slots API server started on %s:%s", config.WEBHOOK_HOST, config.WEBHOOK_PORT)
+            logger.info("Slots API server started on 0.0.0.0:%s (PORT env: %s)", config.WEBHOOK_PORT, os.getenv("PORT", "not set, default 8080"))
+            logger.info("Reviews API server started on 0.0.0.0:%s", config.WEBHOOK_PORT)
         except Exception as e:
-            logger.warning(f"Slots API in polling mode failed to start: {e}")
+            logger.warning(f"Slots API in polling mode failed to start: {e}", exc_info=True)
     try:
         await bot.delete_webhook(drop_pending_updates=True)
         logger.info("Webhook deleted, pending updates dropped")
@@ -343,6 +354,10 @@ async def _run_webhook(bot: Bot, dp: Dispatcher) -> None:
     app = web.Application()
 
     async def health_handler(request):
+        # Простой health для Railway — всегда 200 если процесс жив, не зависит от БД
+        return web.json_response({"status": "ok"})
+
+    async def ready_handler(request):
         health = await get_health_status()
         status = 200 if health.get("status") == "ok" else 503
         return web.json_response(health, status=status)
@@ -368,13 +383,18 @@ async def _run_webhook(bot: Bot, dp: Dispatcher) -> None:
         )
 
     app.router.add_get("/health", health_handler)
-    app.router.add_get("/ready", health_handler)
+    app.router.add_get("/ready", ready_handler)
     app.router.add_get("/metrics", metrics_handler)
     try:
         from api_slots import register_slots_routes
         register_slots_routes(app)
     except Exception as e:
         logger.warning(f"Failed to register slots API: {e}")
+    try:
+        from api_reviews import register_reviews_routes
+        register_reviews_routes(app)
+    except Exception as e:
+        logger.warning(f"Failed to register reviews API: {e}")
     SimpleRequestHandler(dispatcher=dp, bot=bot, secret_token=secret_token).register(app, path=webhook_path)
     setup_application(app, dp, bot=bot)
 
@@ -387,15 +407,26 @@ async def _run_webhook(bot: Bot, dp: Dispatcher) -> None:
     try:
         await site.start()
         logger.info("Webhook server listening on %s:%s", config.WEBHOOK_HOST, config.WEBHOOK_PORT)
+        logger.info("Slots API server started on 0.0.0.0:%s (PORT env: %s)", config.WEBHOOK_PORT, os.getenv("PORT", "not set, default 8080"))
         await stop_event.wait()
     finally:
         await runner.cleanup()
 
 
 async def main():
+    # Явная диагностика обязательных переменных для Railway
     if not BOT_TOKEN:
-        logger.error("BOT_TOKEN is not set. Please configure .env")
+        logger.error("BOT_TOKEN is not set. Please configure .env / Railway Variables")
+        logger.error("Available env: BOT_TOKEN=%s, ADMIN_IDS=%s, PORT=%s, DATABASE_URL=%s", "set" if BOT_TOKEN else "NOT SET", os.getenv("ADMIN_IDS", "NOT SET"), os.getenv("PORT", "NOT SET"), "set" if os.getenv("DATABASE_URL") else "NOT SET (will use SQLite)")
         return
+    # Логируем эффективную конфигурацию порта для диагностики 502
+    logger.info("Starting Portal VR bot — BOT_MODE=%s, WEBHOOK_HOST=%s, WEBHOOK_PORT=%s (PORT env: %s)", config.BOT_MODE, config.WEBHOOK_HOST, config.WEBHOOK_PORT, os.getenv("PORT", "not set, default 8080"))
+    if not config.ADMIN_IDS:
+        logger.warning("ADMIN_IDS is empty — admin panel will be unavailable")
+    if not getattr(config, "ADMIN_API_KEY", ""):
+        logger.info("ADMIN_API_KEY is not set — /api/slots/* will be open (dev mode)")
+    else:
+        logger.info("ADMIN_API_KEY is set — /api/slots/* protected by X-API-Key")
     try:
         config.validate_runtime_config()
     except config.ConfigError as e:

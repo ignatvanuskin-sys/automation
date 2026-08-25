@@ -44,13 +44,18 @@ class TestPortfolioStorage:
 class TestSocialLinksStorage:
 
     async def test_add_and_get_social_links(self, db):
+        # DB is seeded with portfolio site https://dior-nu.vercel.app/ — account for it
+        before = await storage.get_social_links()
+        base_count = len(before)
         await storage.add_social_link("Instagram", "https://instagram.com/nail")
         await storage.add_social_link("TikTok", "https://tiktok.com/@nail")
         links = await storage.get_social_links()
-        assert len(links) == 2
+        assert len(links) == base_count + 2
         platforms = {l["platform"] for l in links}
         assert "Instagram" in platforms
         assert "TikTok" in platforms
+        # portfolio site seeded
+        assert any("dior-nu.vercel.app" in l["url"] for l in links)
 
     async def test_delete_social_link(self, db):
         link_id = await storage.add_social_link("WhatsApp", "https://wa.me/123")

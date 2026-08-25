@@ -216,7 +216,27 @@ async def check_and_send_2h_reminders(bot):
 
 
 async def send_review_request(bot, booking: dict):
+    # Защита от спама: один опрос на бронь, не отправлять если уже есть отзыв или прошло 24ч после окончания
     try:
+        try:
+            existing = await storage.get_review_by_booking(booking["id"])
+            if existing:
+                logger.info(f"Review already exists for booking {booking['id']}, skip poll")
+                return
+        except Exception as _e:
+            # Если таблицы нет (тестовый DB без init) — не блокируем отправку
+            logger.debug(f"get_review_by_booking check skipped: {_e}")
+        # 24ч окно: если с окончания прошло >24ч — неактуально
+        try:
+            tz = ZoneInfo(config.TIMEZONE)
+            visit_dt = datetime.strptime(f"{booking['date']} {booking['time']}", "%Y-%m-%d %H:%M").replace(tzinfo=tz)
+            duration = storage.normalize_duration_minutes(booking.get("duration_minutes"))
+            end_dt = visit_dt + timedelta(minutes=duration)
+            if datetime.now(tz) - end_dt > timedelta(hours=24):
+                logger.info(f"Review window expired for booking {booking['id']}, skip")
+                return
+        except Exception:
+            pass
         text = messages.REQUEST_REVIEW.format(
             master=html.escape(booking["master"]),
             date=html.escape(keyboards._format_date(booking["date"])),
@@ -227,6 +247,7 @@ async def send_review_request(bot, booking: dict):
             reply_markup=keyboards.review_kb(booking["id"]),
             parse_mode="HTML",
         )
+        logger.info(f"Review poll sent for booking {booking['id']} to {booking['telegram_id']}")
     except TelegramForbiddenError:
         # R5 FIX: user blocked bot - cancel future reminders
         logger.warning(f"User {booking['telegram_id']} blocked bot - review request skipped")
@@ -289,7 +310,9 @@ async def schedule_reminders(bot, booking: dict):
         )
         logger.info(f"Scheduled auto-completion for booking {booking['id']} at {completion_time}")
 
-        review_time = visit_datetime + timedelta(hours=3)
+        # Опрос через 2 часа ПОСЛЕ окончания сеанса (start + duration + 2h) — 2-3ч окно
+        duration = storage.normalize_duration_minutes(booking.get("duration_minutes"))
+        review_time = visit_datetime + timedelta(minutes=duration) + timedelta(hours=2)
         job_id = f"review_{booking['id']}"
         await _save_job(job_id, review_time.isoformat(), "review", booking["id"])
         scheduler.add_job(
@@ -299,7 +322,7 @@ async def schedule_reminders(bot, booking: dict):
             id=job_id,
             replace_existing=True,
         )
-        logger.info(f"Scheduled review request for booking {booking['id']} at {review_time}")
+        logger.info(f"Scheduled review request for booking {booking['id']} at {review_time} (2h after end)")
 
     except Exception as e:
         logger.error(f"Failed to schedule reminders for booking {booking['id']}: {e}")
